@@ -1,6 +1,7 @@
 #include "plaits_move_engine.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <algorithm>
@@ -248,6 +249,23 @@ struct VoiceState {
     float random_target;
     float random_phase;
 
+    /* Where this voice has its modulated controls now (the knob plus the
+     * matrix and the assign slots, clamped as rendered), in the parameters'
+     * own units: pitch in semitones, volume 0..2, pan -1..1, the rest 0..1;
+     * the last rendered chunk's, read by get_param("live_mod") */
+    bool live_set;
+    float live_pitch;
+    float live_harmonics;
+    float live_timbre;
+    float live_morph;
+    float live_fm_amount;
+    float live_lpg_decay;
+    float live_lpg_color;
+    float live_volume;
+    float live_pan;
+    float live_detune;
+    float live_spread;
+
     char ram[kVoiceRamBytes];
     stmlib::BufferAllocator allocator;
     plaits::Voice synth;
@@ -410,8 +428,12 @@ struct ppf_engine_t::Impl {
     FilterState filter_state;
     uint32_t rng_state;
     uint32_t age_counter;
+    /* The filter's cutoff and resonance as rendered (0..1, the knobs plus
+     * the voices' mean modulation), the last chunk's; read by live_mod */
+    float live_cutoff;
+    float live_resonance;
 
-    Impl() : rng_state(0x93A15F3Du), age_counter(1) {
+    Impl() : rng_state(0x93A15F3Du), age_counter(1), live_cutoff(1.0f), live_resonance(0.0f) {
         memset(&global_mod, 0, sizeof(global_mod));
     }
 
@@ -440,6 +462,7 @@ struct ppf_engine_t::Impl {
             v.random_value = 0.0f;
             v.random_phase = 0.0f;
             v.random_target = rand_bipolar(rng_state);
+            v.live_set = false;
         }
         global_mod.lfo_phase = 0.0f;
         global_mod.lfo_rand_hold = rand_bipolar(rng_state);
@@ -489,6 +512,7 @@ struct ppf_engine_t::Impl {
         v.trigger_blocks = kMaxTriggerBlocks;
         v.release_samples_remaining = 0;
         v.release_samples_total = 0;
+        v.live_set = false;
 
         if (retrig_env || v.env_stage == ENV_OFF) {
             v.env_stage = ENV_ATTACK;
@@ -921,6 +945,20 @@ void ppf_engine_t::render(float *out_l, float *out_r, int frames) {
             detune = clampf(detune, 0.0f, 1.0f);
             spread = clampf(spread, 0.0f, 1.0f);
 
+            /* live_mod: this voice's controls as it renders them */
+            v.live_pitch = clampf(pitch, -48.0f, 48.0f);
+            v.live_harmonics = harmonics;
+            v.live_timbre = timbre;
+            v.live_morph = morph;
+            v.live_fm_amount = fm_amount;
+            v.live_lpg_decay = lpg;
+            v.live_lpg_color = lpg_color;
+            v.live_volume = volume;
+            v.live_pan = pan_offset;
+            v.live_detune = detune;
+            v.live_spread = spread;
+            v.live_set = true;
+
             int unison = clampi(params_.unison, 1, budget);
             int slot = clampi(v.unison_slot, 0, unison - 1);
             float center = 0.5f * (float)(unison - 1);
@@ -994,6 +1032,8 @@ void ppf_engine_t::render(float *out_l, float *out_r, int frames) {
         }
         cutoff = clampf(cutoff, 0.0f, 1.0f);
         resonance = clampf(resonance, 0.0f, 1.0f);
+        impl_->live_cutoff = cutoff;
+        impl_->live_resonance = resonance;
         FilterCoefficients filter_coeffs = make_filter_coefficients(
             params_.filter_mode,
             cutoff,
@@ -1017,6 +1057,32 @@ void ppf_engine_t::render(float *out_l, float *out_r, int frames) {
 
         impl_->clear_inactive(budget);
     }
+}
+
+/* Modulation, live: the newest sounding voice's modulated controls and the
+ * filter as rendered, in the parameters' own units (the keys get_param
+ * answers); {} while no voice sounds. Reads fields only: cheap, lock-free. */
+int ppf_engine_t::live_mod_json(char *buf, int buf_len) const {
+    int budget = impl_->active_voice_budget(params_);
+    const VoiceState *newest = nullptr;
+    for (int i = 0; i < budget; ++i) {
+        const VoiceState &v = impl_->voices[i];
+        /* sounding: held, or in the gate's release tail (the modulation
+         * envelope may run on after the sound has gone) */
+        if (!v.active || !v.live_set) continue;
+        if (!v.gate && v.release_samples_remaining <= 0) continue;
+        if (!newest || v.age > newest->age) newest = &v;
+    }
+    if (!newest) return snprintf(buf, buf_len, "{}");
+    return snprintf(buf, buf_len,
+                    "{\"pitch\":%.3f,\"harmonics\":%.4f,\"timbre\":%.4f,\"morph\":%.4f,"
+                    "\"fm_amount\":%.4f,\"lpg_decay\":%.4f,\"lpg_color\":%.4f,\"volume\":%.4f,"
+                    "\"pan\":%.4f,\"detune\":%.4f,\"spread\":%.4f,"
+                    "\"filter_cutoff\":%.4f,\"filter_resonance\":%.4f}",
+                    newest->live_pitch, newest->live_harmonics, newest->live_timbre, newest->live_morph,
+                    newest->live_fm_amount, newest->live_lpg_decay, newest->live_lpg_color, newest->live_volume,
+                    newest->live_pan, newest->live_detune, newest->live_spread,
+                    impl_->live_cutoff, impl_->live_resonance);
 }
 
 #ifdef TEST

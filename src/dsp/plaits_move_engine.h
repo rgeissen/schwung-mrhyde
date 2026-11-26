@@ -163,6 +163,9 @@ public:
 
     void render(float *out_l, float *out_r, int frames);
 
+    /* get_param("live_mod"): the newest voice's modulated controls, JSON */
+    int live_mod_json(char *buf, int buf_len) const;
+
 #ifdef TEST
     int debug_active_voice_count() const;
     int debug_active_note_count(int note) const;

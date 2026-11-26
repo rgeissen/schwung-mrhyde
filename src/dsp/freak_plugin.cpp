@@ -1235,6 +1235,12 @@ static int get_param(void *instance, const char *key, char *buf, int buf_len) {
     if (strcmp(key, "chain_params") == 0) {
         return get_chain_params_dynamic(inst, buf, buf_len);
     }
+    /* Modulation, live: where the sound has its modulated controls now
+     * (the newest voice's, and the filter's), in the parameters' own units;
+     * {} while nothing sounds */
+    if (strcmp(key, "live_mod") == 0) {
+        return inst->engine.live_mod_json(buf, buf_len);
+    }
     return get_param_internal(inst, key, buf, buf_len);
 }
 
